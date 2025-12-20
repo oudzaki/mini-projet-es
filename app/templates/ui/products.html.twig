@@ -1,0 +1,228 @@
+{% extends 'base.html.twig' %}
+
+{% block title %}Products UI (Symfony ↔ Elasticsearch){% endblock %}
+
+{% block body %}
+<div style="max-width: 1100px; margin: 20px auto; font-family: Arial, sans-serif;">
+  <h2>Products UI — Simulation Symfony ↔ Elasticsearch</h2>
+  <p>
+    <strong>Flux :</strong> Navigateur → Symfony (API) → Elasticsearch (REST/JSON)
+  </p>
+
+  <hr>
+
+  <h3>Recherche</h3>
+  <div style="display:flex; gap:10px; align-items:center;">
+    <input id="q" placeholder="q (ex: mac, iphone...)" style="flex:1; padding:8px;">
+    <input id="brand" placeholder="brand (optionnel)" style="width:200px; padding:8px;">
+    <button id="btnSearch" style="padding:8px 14px;">Search</button>
+  </div>
+
+  <p id="status" style="margin-top:10px; color:#444;"></p>
+
+  <hr>
+
+  <h3>Create / Update</h3>
+  <div style="display:grid; grid-template-columns: 160px 1fr; gap:10px; max-width:700px;">
+    <label>ID (string)</label> <input id="id" style="padding:8px;" placeholder="ex: 10">
+    <label>Name</label> <input id="name" style="padding:8px;" placeholder="MacBook Air M3">
+    <label>Brand</label> <input id="brand2" style="padding:8px;" placeholder="Apple">
+    <label>Category</label> <input id="category" style="padding:8px;" placeholder="laptop">
+    <label>Price</label> <input id="price" type="number" step="0.01" style="padding:8px;" placeholder="1499">
+    <label>In Stock</label>
+    <select id="inStock" style="padding:8px;">
+      <option value="true">true</option>
+      <option value="false">false</option>
+    </select>
+    <label>CreatedAt (YYYY-MM-DD)</label> <input id="createdAt" style="padding:8px;" placeholder="2025-12-14">
+  </div>
+
+  <div style="margin-top:10px; display:flex; gap:10px;">
+    <button id="btnCreate" style="padding:8px 14px;">Create (POST)</button>
+    <button id="btnUpdate" style="padding:8px 14px;">Update (PUT)</button>
+    <button id="btnGet" style="padding:8px 14px;">Get One (GET)</button>
+  </div>
+
+  <hr>
+
+  <h3>Résultats</h3>
+  <table style="width:100%; border-collapse:collapse;">
+    <thead>
+      <tr style="background:#f3f3f3;">
+        <th style="border:1px solid #ddd; padding:8px;">ID</th>
+        <th style="border:1px solid #ddd; padding:8px;">Name</th>
+        <th style="border:1px solid #ddd; padding:8px;">Brand</th>
+        <th style="border:1px solid #ddd; padding:8px;">Category</th>
+        <th style="border:1px solid #ddd; padding:8px;">Price</th>
+        <th style="border:1px solid #ddd; padding:8px;">InStock</th>
+        <th style="border:1px solid #ddd; padding:8px;">CreatedAt</th>
+        <th style="border:1px solid #ddd; padding:8px;">Actions</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+
+<script>
+const statusEl = document.getElementById('status');
+const rowsEl = document.getElementById('rows');
+
+function setStatus(msg, isError=false){
+  statusEl.textContent = msg;
+  statusEl.style.color = isError ? '#b00020' : '#2a2a2a';
+}
+
+function getInputValue(id){ return document.getElementById(id).value.trim(); }
+
+function productPayload(fromFullForm=true){
+  const payload = {};
+  if(fromFullForm){
+    payload.id = getInputValue('id');
+    payload.name = getInputValue('name');
+    payload.brand = getInputValue('brand2');
+    payload.category = getInputValue('category');
+    payload.price = Number(getInputValue('price'));
+    payload.inStock = (getInputValue('inStock') === 'true');
+    payload.createdAt = getInputValue('createdAt');
+  }else{
+    // Update payload minimal possible
+    payload.price = Number(getInputValue('price'));
+    payload.inStock = (getInputValue('inStock') === 'true');
+  }
+  return payload;
+}
+
+function renderRows(items){
+  rowsEl.innerHTML = '';
+  for(const it of items){
+    const src = it.source || {};
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td style="border:1px solid #ddd; padding:8px;">${it.id ?? ''}</td>
+      <td style="border:1px solid #ddd; padding:8px;">${src.name ?? ''}</td>
+      <td style="border:1px solid #ddd; padding:8px;">${src.brand ?? ''}</td>
+      <td style="border:1px solid #ddd; padding:8px;">${src.category ?? ''}</td>
+      <td style="border:1px solid #ddd; padding:8px;">${src.price ?? ''}</td>
+      <td style="border:1px solid #ddd; padding:8px;">${src.inStock ?? ''}</td>
+      <td style="border:1px solid #ddd; padding:8px;">${src.createdAt ?? ''}</td>
+      <td style="border:1px solid #ddd; padding:8px;">
+        <button data-id="${it.id}" class="btnDelete">Delete</button>
+      </td>
+    `;
+    rowsEl.appendChild(tr);
+  }
+
+  document.querySelectorAll('.btnDelete').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-id');
+      await deleteProduct(id);
+      await search(); // refresh
+    });
+  });
+}
+
+async function search(){
+  const q = getInputValue('q');
+  const brand = getInputValue('brand');
+
+  const params = new URLSearchParams();
+  if(q) params.set('q', q);
+  if(brand) params.set('brand', brand);
+
+  setStatus('Searching...');
+  const res = await fetch(`/products/search?${params.toString()}`);
+  const data = await res.json();
+
+  if(!res.ok){
+    setStatus(JSON.stringify(data), true);
+    return;
+  }
+
+  setStatus(`OK: total=${data.total}`);
+  renderRows(data.items || []);
+}
+
+async function createProduct(){
+  const payload = productPayload(true);
+  setStatus('Creating...');
+  const res = await fetch('/products', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(()=> ({}));
+
+  if(!res.ok){
+    setStatus(JSON.stringify(data), true);
+    return;
+  }
+  setStatus('Created OK');
+  await search();
+}
+
+async function updateProduct(){
+  const id = getInputValue('id');
+  if(!id){ setStatus('ID required for update', true); return; }
+
+  const payload = productPayload(false);
+  setStatus('Updating...');
+  const res = await fetch(`/products/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(()=> ({}));
+
+  if(!res.ok){
+    setStatus(JSON.stringify(data), true);
+    return;
+  }
+  setStatus('Updated OK');
+  await search();
+}
+
+async function getOne(){
+  const id = getInputValue('id');
+  if(!id){ setStatus('ID required', true); return; }
+
+  setStatus('Loading product...');
+  const res = await fetch(`/products/${encodeURIComponent(id)}`);
+  const data = await res.json();
+
+  if(!res.ok){
+    setStatus(JSON.stringify(data), true);
+    return;
+  }
+
+  // Fill form with the returned source
+  const src = data.source || {};
+  document.getElementById('name').value = src.name || '';
+  document.getElementById('brand2').value = src.brand || '';
+  document.getElementById('category').value = src.category || '';
+  document.getElementById('price').value = src.price ?? '';
+  document.getElementById('inStock').value = String(!!src.inStock);
+  document.getElementById('createdAt').value = src.createdAt || '';
+
+  setStatus('Loaded OK');
+}
+
+async function deleteProduct(id){
+  setStatus(`Deleting id=${id}...`);
+  const res = await fetch(`/products/${encodeURIComponent(id)}`, { method:'DELETE' });
+  const data = await res.json().catch(()=> ({}));
+  if(!res.ok){
+    setStatus(JSON.stringify(data), true);
+    return;
+  }
+  setStatus('Deleted OK');
+}
+
+document.getElementById('btnSearch').addEventListener('click', search);
+document.getElementById('btnCreate').addEventListener('click', createProduct);
+document.getElementById('btnUpdate').addEventListener('click', updateProduct);
+document.getElementById('btnGet').addEventListener('click', getOne);
+
+// Auto-load on open
+search();
+</script>
+{% endblock %}
